@@ -46,8 +46,9 @@
  *   session setup requests.
  * - The `initialize` response also advertises `_meta.sessionRead` for
  *   `_session/read`.
- * - The `initialize` response also advertises `_meta.steering.interrupt`: a
- *   client may ask `_session/steering` to deliver a message at once.
+ * - The `initialize` response also advertises `_meta.steering.interrupt` and
+ *   `_meta.steering.background`: a client may ask `_session/steering` to
+ *   deliver a message at once, or to background what would delay it.
  * - The `initialize` response also advertises
  *   `agentCapabilities.mcpCapabilities.acp`, which origin/main did not: the
  *   agent now takes MCP servers that the client serves over the ACP
@@ -326,16 +327,19 @@ function withoutSessionReadCapability(record: Recorded): Recorded {
   return { ...record, payload: { ...payload, _meta: without(meta, "sessionRead") } };
 }
 
-/** Drops the new `_meta.steering.interrupt` capability from an `initialize` response. */
+/** Drops the new `_meta.steering` capabilities from an `initialize` response. */
 function withoutSteeringInterrupt(record: Recorded): Recorded {
   if (record.kind !== "initialize") return record;
   const payload = record.payload as Json;
   const meta = payload._meta as Json | undefined;
   const steering = meta?.steering as Json | undefined;
-  if (!steering || !("interrupt" in steering)) return record;
+  if (!steering) return record;
   return {
     ...record,
-    payload: { ...payload, _meta: { ...meta, steering: without(steering, "interrupt") } },
+    payload: {
+      ...payload,
+      _meta: { ...meta, steering: without(without(steering, "interrupt"), "background") },
+    },
   };
 }
 

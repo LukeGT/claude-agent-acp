@@ -28360,6 +28360,7 @@ describe("turn steering (_session/steering)", () => {
     expect((response._meta as any)?.steering).toEqual({
       supported: true,
       interrupt: true,
+      background: true,
     });
     expect((response._meta as any)?.jetbrains?.air?.goal).toEqual({
       version: 1,
@@ -28829,8 +28830,9 @@ describe("turn steering (_session/steering)", () => {
 
   /** The priority that a steer with `_meta.steering` gets while a turn runs. */
   async function steeredPriority(
-    steering: { interrupt?: boolean } | undefined,
+    steering: { interrupt?: boolean; background?: boolean } | undefined,
     openRequests: string[] = [],
+    session: Record<string, unknown> = {},
   ): Promise<unknown> {
     const input = new Pushable<any>();
     const inputPush = vi.spyOn(input, "push");
@@ -28839,6 +28841,7 @@ describe("turn steering (_session/steering)", () => {
       error: () => {},
     });
     agent.sessions["test-session"] = mockSessionState({
+      ...session,
       input,
       openUserInputs: new Set(openRequests),
       turnQueue: [
@@ -28881,6 +28884,42 @@ describe("turn steering (_session/steering)", () => {
     ).toEqual({
       steering: { interrupt: true },
     });
+  });
+
+  /** The tool calls that a steer backgrounds, with these tasks running. */
+  async function backgroundedBySteer(
+    steering: { interrupt?: boolean; background?: boolean },
+    openRequests: string[] = [],
+  ): Promise<unknown[]> {
+    const backgroundTasks = vi.fn(async () => true);
+    const task = (parentToolUseId: string, extra: Record<string, unknown>) => ({
+      parentToolUseId,
+      isSubagent: false,
+      backgrounded: false,
+      ...extra,
+    });
+    await steeredPriority(steering, openRequests, {
+      query: { backgroundTasks },
+      liveBackgroundTasks: new Map([
+        ["a", task("foreground", {})],
+        ["b", task("already-background", { backgrounded: true })],
+        ["c", task("of-a-subagent", { parentTaskId: "a" })],
+      ]),
+    });
+    return backgroundTasks.mock.calls.flat();
+  }
+
+  it("backgrounds the main conversation's foreground work for a steer that asks", async () => {
+    await expect(
+      steeredPriority({ background: true }, [], { liveBackgroundTasks: new Map() }),
+    ).resolves.toBe("next");
+    await expect(backgroundedBySteer({ background: true })).resolves.toEqual(["foreground"]);
+  });
+
+  it("backgrounds nothing for a plain or interrupting steer, or with an open request", async () => {
+    await expect(backgroundedBySteer({})).resolves.toEqual([]);
+    await expect(backgroundedBySteer({ interrupt: true, background: true })).resolves.toEqual([]);
+    await expect(backgroundedBySteer({ background: true }, ["open"])).resolves.toEqual([]);
   });
 
   /** Gives test-session a native subagent, agent-42, whose child session the client knows. */
