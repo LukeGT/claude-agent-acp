@@ -687,6 +687,20 @@ describe("NativeSubagentRuntime lifecycle", () => {
 
       for (const [generation, sendMessage] of ["send-1", "send-2", "send-3"].entries()) {
         const sessionId = `worker-1:generation:${generation + 2}`;
+        await runtime.route(
+          {
+            sessionId: "root",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: sendMessage,
+              title: "SendMessage",
+              status: "pending",
+              rawInput: { to: "worker-1", message: "Continue" },
+              _meta: { claudeCode: { toolName: "SendMessage" } },
+            },
+          },
+          async () => {},
+        );
         await runtime.taskStarted(
           { taskId: "worker-1", toolUseId: sendMessage, subagentType: "Explore" },
           async () => {},

@@ -935,6 +935,9 @@ export class NativeSubagentRuntime {
     const previous = this.children.get(task.taskId);
     if (previous && previous.terminalState === undefined) return;
 
+    // The SDK starts a resumed run under the id of the SendMessage call.
+    const resumed =
+      previous && task.toolUseId && this.senderByToolUse.has(task.toolUseId) ? previous : undefined;
     // A SendMessage resume reuses the finished generation's tool id, whose
     // control state is already cleaned up.
     const shownLaunchParent = this.shownLaunchParent(task);
@@ -951,8 +954,8 @@ export class NativeSubagentRuntime {
       {
         parentSessionId: knownParentSessionId ?? this.rootSessionId,
         // A resumed run's messages come under the id of the call that launched
-        // the agent, not of the SendMessage call that starts the run.
-        parentToolUseId: previous?.parentToolUseId ?? task.toolUseId ?? undefined,
+        // the agent, not of the SendMessage call.
+        parentToolUseId: resumed?.parentToolUseId ?? task.toolUseId ?? undefined,
         name: subagentDisplayName(
           identity?.name,
           identity?.description ?? task.description,
@@ -975,9 +978,9 @@ export class NativeSubagentRuntime {
       deliver,
     );
     // The `task_notification` that ends a resumed run names the SendMessage call.
-    const resumed = previous && this.children.get(task.taskId);
-    if (resumed && task.toolUseId) {
-      this.ownCall(task.toolUseId, task.taskId, resumed);
+    const child = this.children.get(task.taskId);
+    if (resumed && child && task.toolUseId) {
+      this.ownCall(task.toolUseId, task.taskId, child);
       this.cleanupControl(task.toolUseId);
     }
   }
