@@ -28779,7 +28779,7 @@ describe("turn steering (_session/steering)", () => {
     await agent.sessions["test-session"]?.consumer;
   });
 
-  it("injects (outcome 'injected') a priority:'next' message into the running turn without spawning a new turn", async () => {
+  it("injects (outcome 'injected') a priority:'now' message into the running turn without spawning a new turn", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -28817,11 +28817,11 @@ describe("turn steering (_session/steering)", () => {
     await expect(turn).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
     expect(agent.sessions["test-session"].turnQueue).toHaveLength(0);
 
-    // The pushed message carried priority:'next' and a fresh uuid (matching no
+    // The pushed message carried priority:'now' and a fresh uuid (matching no
     // queued turn, so its echo is dropped rather than settling anything).
     expect(captured).toHaveLength(1);
     const injected = captured[0];
-    expect(injected.priority).toBe("next");
+    expect(injected.priority).toBe("now");
     expect(typeof injected.uuid).toBe("string");
     expect(JSON.stringify(injected.message.content)).toContain("also handle X");
   });
@@ -29007,7 +29007,7 @@ describe("turn steering (_session/steering)", () => {
   );
 
   it.each(userInputRequests)(
-    "uses priority:'next' again once $name is withdrawn, though its client never settles it",
+    "uses priority:'now' again once $name is withdrawn, though its client never settles it",
     async ({ start }) => {
       // A client that ignores $/cancel_request: its request never settles.
       const userInputRequest = vi.fn(heldRequest<never>);
@@ -29048,7 +29048,7 @@ describe("turn steering (_session/steering)", () => {
         sessionId: "test-session",
         prompt: [{ type: "text", text: "also handle this" }],
       });
-      expect(inputPush.mock.calls[0][0].priority).toBe("next");
+      expect(inputPush.mock.calls[0][0].priority).toBe("now");
     },
   );
 
@@ -29996,7 +29996,7 @@ describe("turn steering (_session/steering)", () => {
     },
   );
 
-  it("always injects at 'next' priority, ignoring any client-supplied priority", async () => {
+  it("always injects at 'now' priority, ignoring any client-supplied priority", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -30020,16 +30020,16 @@ describe("turn steering (_session/steering)", () => {
 
     // Delivery priority is an internal detail, not part of the wire contract.
     // Even if a client sneaks a `priority` field into the params, it's ignored
-    // and the message is always delivered at 'next'.
+    // and the message is always delivered at 'now'.
     const res = await agent.steer({
       sessionId: "test-session",
       prompt: [{ type: "text", text: "interrupt for this" }],
-      priority: "now",
+      priority: "later",
     } as any);
     await turn;
 
     expect(res.outcome).toBe("injected");
-    expect(captured[0]?.priority).toBe("next");
+    expect(captured[0]?.priority).toBe("now");
   });
 });
 

@@ -2,7 +2,7 @@
  * One ACP v2 session, served straight from its Claude Code query.
  *
  * Prompts go to Claude Code, and its updates report the session's work.
- * A busy prompt steers with priority `next`, unless a root or child input
+ * A busy prompt steers with priority `now`, unless a root or child input
  * request is open (see `steeringPriority`).
  * The session keeps the foreground work open while Claude Code answers it.
  *
@@ -725,8 +725,8 @@ export class V2Session implements RequestTarget {
             message.priority = steeringPriority(
               this.requests.size > 0 || this.tasks.hasOpenRequests(),
             );
-            // A `next` prompt that Claude Code takes in after the cycle's
-            // last tool call runs as a second cycle: the turn waits for it.
+            // A `now` prompt that aborts the running cycle runs as a second
+            // cycle: the turn waits for it.
             if (message.priority !== "later") this.steeredPrompts.add(uuid);
           }
           pending.pushed = true;

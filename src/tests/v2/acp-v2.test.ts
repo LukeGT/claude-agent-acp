@@ -8471,7 +8471,7 @@ describe("ACP v2 model cycles that Claude Code starts on its own", () => {
         expect(turnTrace(client.sessionUpdates)).not.toContain("idle error");
         reply.resolve();
       });
-      expect(priorities).toEqual(["next"]);
+      expect(priorities).toEqual(["now"]);
       expect(turnTrace(client.sessionUpdates)).toEqual([
         "user_message",
         "running",

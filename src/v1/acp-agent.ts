@@ -852,13 +852,12 @@ type Turn = {
   deferredSettle?: TurnOutcome;
   /** Uuids of `steer()`-injected messages the SDK has not replayed back yet.
    *
-   *  A steer is normally delivered at priority `next` (see `steer()`). The
-   *  CLI either joins it into the running cycle at a tool boundary (ONE result
-   *  stamped with both uuids) or runs it as a SECOND cycle after that cycle's
-   *  human-origin `result` — indistinguishable from a turn's terminal one. A
-   *  `now` steer (the goal control) ABORTS the running cycle into the same
-   *  two-cycle shape, or, during a foreground tool call (CLI 2.1.286), moves
-   *  the tool to the background and takes either shape. Settling at the first
+   *  A steer is normally delivered at priority `now` (see `steer()`). It
+   *  ABORTS the running cycle and runs as a SECOND cycle after that cycle's
+   *  human-origin `result` — indistinguishable from a turn's terminal one. Or,
+   *  during a foreground tool call (CLI 2.1.286), the CLI moves the tool to
+   *  the background and either joins the steer into the running cycle (ONE
+   *  result stamped with both uuids) or still runs it as a second one. Settling at the first
    *  cycle's result would answer `session/prompt` mid-work, so a steered
    *  turn's results only RECORD their outcome
    *  (`steeredSettle`) until one provably answers the steer.
@@ -3412,8 +3411,8 @@ export class ClaudeAcpAgent {
   async goal(params: GoalRequest): Promise<GoalControlResponse> {
     const command = params.action === "set" ? `/goal ${params.objective}` : "/goal clear";
     const prompt = [{ type: "text" as const, text: command }];
-    // At `now`: while a goal keeps the turn going, a `/goal` command at the
-    // default `next` could wait behind its Stop-hook workflow.
+    // `interrupt`: while a goal keeps the turn going, a `/goal` command must
+    // not wait behind its Stop-hook workflow.
     const steering = await this.steer(
       {
         sessionId: params.sessionId,
@@ -3512,15 +3511,13 @@ export class ClaudeAcpAgent {
    *  an `SDKUserMessage` onto the same streaming input, which the SDK routes
    *  into the in-flight turn. The injected message's echo carries a uuid that
    *  matches no queued turn, so the consumer drops it as an unrelated replay
-   *  without promoting/settling anything. It is delivered at priority `next`:
-   *  Claude Code takes it in at a tool boundary of the running cycle, or runs
-   *  it as a cycle of its own after that cycle's `result`. While a permission
+   *  without promoting/settling anything. It is delivered at priority `now`,
+   *  which aborts the running generation, or moves a foreground tool call
+   *  (Bash, Agent, MCP) to the background (CLI 2.1.286). While a permission
    *  or elicitation is awaiting user input it uses `later`, because
    *  interrupting that SDK callback cancels the ACP request and can strand the
-   *  prompt (IJAI-1191). `interrupt` (the goal control) uses `now`, which
-   *  aborts the running generation, or moves a foreground tool call (Bash,
-   *  Agent, MCP) to the background (CLI 2.1.286). The steered message's own
-   *  output streams via `session/update`, not this response.
+   *  prompt (IJAI-1191). The steered message's own output streams via
+   *  `session/update`, not this response.
    *
    *  At every priority the turn is marked (`Turn.steeredEchoes`) to settle
    *  only once a result answers the steer.
