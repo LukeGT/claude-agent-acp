@@ -680,6 +680,26 @@ describe("NativeSubagentRuntime lifecycle", () => {
       });
     });
 
+    // Claude Code starts a resumed run under the SendMessage call's id, and
+    // sends the run's messages under the id of the call that launched the agent.
+    it("routes the messages of every resumed run by the launching call", async () => {
+      const { runtime, published } = await finishedWorker("completed");
+
+      for (const [generation, sendMessage] of ["send-1", "send-2", "send-3"].entries()) {
+        const sessionId = `worker-1:generation:${generation + 2}`;
+        await runtime.taskStarted(
+          { taskId: "worker-1", toolUseId: sendMessage, subagentType: "Explore" },
+          async () => {},
+        );
+
+        await expect(runtime.route(output("resumed"), async () => {})).resolves.toMatchObject({
+          sessionId,
+        });
+        await runtime.finishTask("worker-1", "completed", async () => {}, sendMessage);
+        expect(lifecycle(published).at(-1)).toEqual(["root", "subagent_state_update", sessionId]);
+      }
+    });
+
     it("routes the first update after a SendMessage resume to the new generation", async () => {
       const { runtime, published } = await finishedWorker("failed");
 

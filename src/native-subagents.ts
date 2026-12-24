@@ -921,8 +921,7 @@ export class NativeSubagentRuntime {
       await this.restoreAgent(task.taskId, deliver, promptText(task.prompt));
       const restored = this.children.get(task.taskId);
       if (restored) {
-        this.taskByToolUse.set(task.toolUseId, task.taskId);
-        this.childByParentToolUse.set(task.toolUseId, restored);
+        this.ownCall(task.toolUseId, task.taskId, restored);
         return;
       }
     }
@@ -951,7 +950,9 @@ export class NativeSubagentRuntime {
       previous,
       {
         parentSessionId: knownParentSessionId ?? this.rootSessionId,
-        parentToolUseId: task.toolUseId ?? undefined,
+        // A resumed run's messages come under the id of the call that launched
+        // the agent, not of the SendMessage call that starts the run.
+        parentToolUseId: previous?.parentToolUseId ?? task.toolUseId ?? undefined,
         name: subagentDisplayName(
           identity?.name,
           identity?.description ?? task.description,
@@ -973,6 +974,18 @@ export class NativeSubagentRuntime {
       !!knownParentSessionId || !task.toolUseId,
       deliver,
     );
+    // The `task_notification` that ends a resumed run names the SendMessage call.
+    const resumed = previous && this.children.get(task.taskId);
+    if (resumed && task.toolUseId) {
+      this.ownCall(task.toolUseId, task.taskId, resumed);
+      this.cleanupControl(task.toolUseId);
+    }
+  }
+
+  /** Makes the tool call `toolUseId`, which runs the child again, one of its calls. */
+  private ownCall(toolUseId: string, taskId: string, child: NativeSubagent): void {
+    this.taskByToolUse.set(toolUseId, taskId);
+    this.childByParentToolUse.set(toolUseId, child);
   }
 
   /**
