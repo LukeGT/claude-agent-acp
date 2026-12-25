@@ -17,6 +17,11 @@ type SteerMeta = {
      *  call (Bash, Agent, MCP) moves to the background and keeps running, and a
      *  running generation is aborted. */
     interrupt?: boolean;
+    /** Do not abort the running generation, but move the main conversation's
+     *  foreground subagents to the background, so the message is taken in
+     *  without waiting for them. Commands and other tool calls are waited for.
+     *  Ignored with `interrupt`. */
+    backgroundSubagents?: boolean;
   };
 };
 
@@ -54,7 +59,7 @@ export function parseSteerRequest(params: unknown): SteerRequest {
   }
   const steering =
     _meta && typeof _meta === "object" ? (_meta as Record<string, unknown>).steering : undefined;
-  const { idleBehavior, interrupt } =
+  const { idleBehavior, interrupt, backgroundSubagents } =
     steering && typeof steering === "object"
       ? (steering as Record<string, unknown>)
       : ({} as Record<string, unknown>);
@@ -63,6 +68,9 @@ export function parseSteerRequest(params: unknown): SteerRequest {
   }
   if (interrupt !== undefined && typeof interrupt !== "boolean") {
     throw RequestError.invalidParams(undefined, "steering interrupt must be a boolean");
+  }
+  if (backgroundSubagents !== undefined && typeof backgroundSubagents !== "boolean") {
+    throw RequestError.invalidParams(undefined, "steering backgroundSubagents must be a boolean");
   }
   return {
     sessionId,

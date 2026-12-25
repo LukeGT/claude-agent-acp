@@ -144,7 +144,7 @@ The `initialize` response of an AIR client carries the agent side of the extensi
         }
       }
     },
-    "steering": { "supported": true, "interrupt": true }
+    "steering": { "supported": true, "interrupt": true, "backgroundSubagents": true }
   }
 }
 ```
@@ -163,7 +163,11 @@ On ACP v1, an ordinary `session/prompt` queues behind the current turn.
 The separate `_session/steering` request steers that turn.
 With `_meta.steering.interrupt: true` the message does not wait for the next tool boundary: a foreground tool call (Bash, Agent, MCP) moves to the background and keeps running, and a running generation is aborted.
 While a root or child permission request or elicitation is open, the message waits for the running cycle to end, with or without `interrupt`.
-An agent that accepts `interrupt` lists it in `_meta.steering` of its `initialize` response.
+With `_meta.steering.backgroundSubagents: true` the running generation is not aborted: its tool calls run, and the message waits for the tool boundary.
+So that this boundary comes sooner, each foreground subagent of the main conversation moves to the background, also one that starts before Claude Code takes the message in.
+Commands and other tool calls, such as MCP calls, are waited for, as is a resumed subagent that has already sent a message.
+The option has no effect together with `interrupt` or while a request is open.
+An agent that accepts `interrupt` or `backgroundSubagents` lists it in `_meta.steering` of its `initialize` response.
 
 The v2 core (`src/v2/`) serves an AIR client only the extensions that ACP v2 does not cover.
 Its `initialize` response lists `agentFileChangeReport`, `recommendedValue`, `modelList` and `knownModels`
@@ -249,7 +253,7 @@ The adapter keeps them where they are.
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `terminal_output_delta` | client `initialize` `clientCapabilities._meta.terminal_output_delta: true`; tool call `_meta.terminal_output_delta = {terminal_id, data}` | The client appends the command output. The flag also enables the terminal channel. |
 | `is_mcp_tool_call`      | `tool_call._meta.is_mcp_tool_call: true`, AIR only                                                                                        | The tool call is an MCP tool call (`mcp__*`).                                      |
-| `steering`              | `initialize` response `_meta.steering = {supported: true, interrupt: true}`                                                               | The agent accepts `_session/steering` for a running turn.                          |
+| `steering`              | `initialize` response `_meta.steering = {supported: true, interrupt: true, backgroundSubagents: true}`                                    | The agent accepts `_session/steering` for a running turn.                          |
 | `quota`                 | `PromptResponse._meta.quota`                                                                                                              | Token usage of the turn, also split by model.                                      |
 | `authStatus`            | `initialize` response `agentCapabilities._meta.authStatus`                                                                                | The agent pushes `_auth/status_update`. The object carries no payload.             |
 | `promptSuggestions`     | `session_info_update._meta.promptSuggestions = {suggestions: [{text}]}`, AIR only                                                         | The prompt the agent predicts for the next turn. An empty list clears it.          |

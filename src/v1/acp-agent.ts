@@ -884,6 +884,10 @@ type Turn = {
   /** Every steer this turn has taken, echoed or not: a stamped result naming one
    *  answers the steer even after its echo drained `steeredEchoes`. */
   steeredUuids?: Set<string>;
+  /** The steers that asked for `_meta.steering.backgroundSubagents`. While one
+   *  is still in `steeredEchoes`, a foreground subagent that starts is
+   *  backgrounded too. */
+  backgroundingSteers?: Set<string>;
   /** Set when a steered echo drains and cleared when a result records
    *  `steeredSettle`. `steeredSettle` can already hold the interrupted cycle's
    *  outcome (or a held turn's, moved over by `steer()`) when the echo lands, so
@@ -1538,6 +1542,15 @@ function isHeldOpen(turn: Turn | null | undefined): turn is Turn & { deferredSet
 
 /** Whether a steer moved this turn's settlement off the next result and onto the
  *  SDK's `idle` (see Turn.steeredEchoes). Shared by the consumer's settle lanes. */
+/** Whether a steer that wants foreground subagents backgrounded is still waiting
+ *  to be taken in. */
+function awaitsBackgrounding(turn: Turn | null | undefined): boolean {
+  return (
+    isSteering(turn) &&
+    [...(turn.backgroundingSteers ?? [])].some((uuid) => turn.steeredEchoes.has(uuid))
+  );
+}
+
 function isSteering(turn: Turn | null | undefined): turn is Turn & { steeredEchoes: Set<string> } {
   return turn != null && turn.steeredEchoes !== undefined && !turn.settled;
 }
@@ -2061,6 +2074,7 @@ export class ClaudeAcpAgent {
         steering: {
           supported: true,
           interrupt: true,
+          backgroundSubagents: true,
         },
       },
     };
@@ -3652,9 +3666,39 @@ export class ClaudeAcpAgent {
     }
     (session.sentUserUuids ??= new Set()).add(steeredUuid);
     session.input.push(userMessage);
+    if (params._meta?.steering?.backgroundSubagents && userMessage.priority === "next") {
+      (turnInFlight.backgroundingSteers ??= new Set()).add(steeredUuid);
+      // What runs already; what starts later is caught at its `task_started`.
+      // By tool call, so that commands, and what runs inside subagents, stay as
+      // they are.
+      for (const task of session.liveBackgroundTasks.values()) {
+        if (
+          task.taskType === "local_agent" &&
+          task.backgrounded === false &&
+          !task.parentTaskId &&
+          task.parentToolUseId
+        ) {
+          this.backgroundSubagent(session, task.parentToolUseId);
+        }
+      }
+    }
     const firstText = params.prompt[0]?.type === "text" ? params.prompt[0].text : "";
     await this.publishGoalFromPrompt(sessionId, firstText, steeredUuid);
     return { outcome: "injected" };
+  }
+
+  /** Moves the foreground subagent of a tool call to the background. */
+  private backgroundSubagent(session: Session, toolUseId: string): void {
+    // Without awaiting: the steer is delivered either way, only later.
+    session.query
+      .backgroundTasks(toolUseId)
+      .then((backgrounded) => {
+        // The message then waits for the call to end.
+        if (!backgrounded) this.logger.log(`No foreground subagent to background for ${toolUseId}`);
+      })
+      .catch((error: unknown) => {
+        this.logger.error(`Failed to background the subagent of tool call ${toolUseId}: ${error}`);
+      });
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
@@ -6007,6 +6051,15 @@ export class ClaudeAcpAgent {
                 });
                 // A foreground command's terminal shows its output as it runs.
                 session.background.followForeground(message, liveOutput);
+                if (
+                  message.task_type === "local_agent" &&
+                  message.is_backgrounded === false &&
+                  !message.parent_task_id &&
+                  message.tool_use_id &&
+                  awaitsBackgrounding(session.activeTurn)
+                ) {
+                  this.backgroundSubagent(session, message.tool_use_id);
+                }
                 break;
               case "task_notification":
                 if (isLateTaskRun(session, message.task_id, message.run_id)) {
