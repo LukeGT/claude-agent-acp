@@ -3683,9 +3683,15 @@ export class ClaudeAcpAgent {
   /** Moves the foreground command or subagent of a tool call to the background. */
   private backgroundToolCall(session: Session, toolUseId: string): void {
     // Without awaiting: the steer is delivered either way, only later.
-    session.query.backgroundTasks(toolUseId).catch((error: unknown) => {
-      this.logger.error(`Failed to background tool call ${toolUseId}: ${error}`);
-    });
+    session.query
+      .backgroundTasks(toolUseId)
+      .then((backgrounded) => {
+        // The message then waits for the call to end.
+        if (!backgrounded) this.logger.log(`No foreground task to background for ${toolUseId}`);
+      })
+      .catch((error: unknown) => {
+        this.logger.error(`Failed to background tool call ${toolUseId}: ${error}`);
+      });
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {

@@ -28833,11 +28833,12 @@ describe("turn steering (_session/steering)", () => {
     steering: { interrupt?: boolean; background?: boolean } | undefined,
     openRequests: string[] = [],
     session: Record<string, unknown> = {},
+    log: (message: string) => void = () => {},
   ): Promise<unknown> {
     const input = new Pushable<any>();
     const inputPush = vi.spyOn(input, "push");
     const agent = new ClaudeAcpAgent({ sessionUpdate: async () => {} } as unknown as AcpClient, {
-      log: () => {},
+      log,
       error: () => {},
     });
     agent.sessions["test-session"] = mockSessionState({
@@ -28920,6 +28921,24 @@ describe("turn steering (_session/steering)", () => {
     await expect(backgroundedBySteer({})).resolves.toEqual([]);
     await expect(backgroundedBySteer({ interrupt: true, background: true })).resolves.toEqual([]);
     await expect(backgroundedBySteer({ background: true }, ["open"])).resolves.toEqual([]);
+  });
+
+  it("logs a tool call that had no foreground task to background", async () => {
+    const log = vi.fn();
+    await steeredPriority(
+      { background: true },
+      [],
+      {
+        query: { backgroundTasks: async () => false },
+        liveBackgroundTasks: new Map([
+          ["a", { parentToolUseId: "gone", isSubagent: false, backgrounded: false }],
+        ]),
+      },
+      log,
+    );
+    await vi.waitFor(() =>
+      expect(log).toHaveBeenCalledWith("No foreground task to background for gone"),
+    );
   });
 
   /** Gives test-session a native subagent, agent-42, whose child session the client knows. */
