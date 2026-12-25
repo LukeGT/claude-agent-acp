@@ -13,13 +13,21 @@ type SteerMeta = {
   [key: string]: unknown;
   steering?: {
     idleBehavior?: "promptRequired";
+    /** Deliver at once instead of at the next tool boundary: a foreground tool
+     *  call (Bash, Agent, MCP) moves to the background and keeps running, and a
+     *  running generation is aborted. */
+    interrupt?: boolean;
+    /** Do not abort the running generation, but move the main conversation's
+     *  foreground commands and subagents to the background, so the message is
+     *  taken in without waiting for them. Ignored with `interrupt`. */
+    background?: boolean;
   };
 };
 
 /** Params of a {@link STEER_METHOD} request. Shaped like the relevant subset of
- *  a `PromptRequest` so the same `promptToClaude` conversion applies. Delivery
- *  priority is deliberately NOT exposed here — it's an internal detail the agent
- *  chooses. */
+ *  a `PromptRequest` so the same `promptToClaude` conversion applies. The SDK
+ *  priority is not exposed: `_meta.steering.interrupt` only says that the
+ *  message is urgent, and `steeringPriority` chooses. */
 export type SteerRequest = {
   sessionId: string;
   prompt: PromptRequest["prompt"];
@@ -50,12 +58,18 @@ export function parseSteerRequest(params: unknown): SteerRequest {
   }
   const steering =
     _meta && typeof _meta === "object" ? (_meta as Record<string, unknown>).steering : undefined;
-  const idleBehavior =
+  const { idleBehavior, interrupt, background } =
     steering && typeof steering === "object"
-      ? (steering as Record<string, unknown>).idleBehavior
-      : undefined;
+      ? (steering as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
   if (idleBehavior !== undefined && idleBehavior !== "promptRequired") {
     throw RequestError.invalidParams(undefined, "unsupported steering idleBehavior");
+  }
+  if (interrupt !== undefined && typeof interrupt !== "boolean") {
+    throw RequestError.invalidParams(undefined, "steering interrupt must be a boolean");
+  }
+  if (background !== undefined && typeof background !== "boolean") {
+    throw RequestError.invalidParams(undefined, "steering background must be a boolean");
   }
   return {
     sessionId,
