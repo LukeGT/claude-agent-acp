@@ -8145,6 +8145,38 @@ describe("subagent permission attribution (issue #851)", () => {
     };
   }
 
+  it("backgrounds a subagent that starts before the steer is taken in, but no command", async () => {
+    const agent = new ClaudeAcpAgent(
+      { sessionUpdate: vi.fn(async () => {}) } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    const backgroundTasks = vi.fn(async () => true);
+    const started = (taskId: string, toolUseId: string, taskType: string) => ({
+      ...taskStarted(taskId, toolUseId),
+      task_type: taskType,
+      is_backgrounded: false,
+    });
+    injectGeneratorSession(agent, async function* (input: Pushable<any>) {
+      const iter = input[Symbol.asyncIterator]();
+      yield userEcho((await iter.next()).value);
+      await agent.steer({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "answer now" }],
+        _meta: { steering: { backgroundSubagents: true } },
+      });
+      yield started("agent-42", "toolu_agent", "local_agent") as any;
+      yield started("shell-1", "toolu_shell", "local_bash") as any;
+      yield userEcho((await iter.next()).value);
+      yield successResult() as any;
+      yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    });
+    agent.sessions["test-session"]!.query.backgroundTasks = backgroundTasks;
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+    expect(backgroundTasks.mock.calls).toEqual([["toolu_agent"]]);
+  });
+
   it("records task_started's task_id → tool_use_id mapping while consuming the stream", async () => {
     const agent = new ClaudeAcpAgent(
       { sessionUpdate: vi.fn(async () => {}) } as unknown as AcpClient,
@@ -28360,7 +28392,7 @@ describe("turn steering (_session/steering)", () => {
     expect((response._meta as any)?.steering).toEqual({
       supported: true,
       interrupt: true,
-      background: true,
+      backgroundSubagents: true,
     });
     expect((response._meta as any)?.jetbrains?.air?.goal).toEqual({
       version: 1,
@@ -28830,7 +28862,7 @@ describe("turn steering (_session/steering)", () => {
 
   /** The priority that a steer with `_meta.steering` gets while a turn runs. */
   async function steeredPriority(
-    steering: { interrupt?: boolean; background?: boolean } | undefined,
+    steering: { interrupt?: boolean; backgroundSubagents?: boolean } | undefined,
     openRequests: string[] = [],
     session: Record<string, unknown> = {},
     log: (message: string) => void = () => {},
@@ -28889,13 +28921,14 @@ describe("turn steering (_session/steering)", () => {
 
   /** The tool calls that a steer backgrounds, with these tasks running. */
   async function backgroundedBySteer(
-    steering: { interrupt?: boolean; background?: boolean },
+    steering: { interrupt?: boolean; backgroundSubagents?: boolean },
     openRequests: string[] = [],
   ): Promise<unknown[]> {
     const backgroundTasks = vi.fn(async () => true);
     const task = (parentToolUseId: string, extra: Record<string, unknown>) => ({
       parentToolUseId,
-      isSubagent: false,
+      isSubagent: true,
+      taskType: "local_agent",
       backgrounded: false,
       ...extra,
     });
@@ -28905,39 +28938,44 @@ describe("turn steering (_session/steering)", () => {
         ["a", task("foreground", {})],
         ["b", task("already-background", { backgrounded: true })],
         ["c", task("of-a-subagent", { parentTaskId: "a" })],
+        ["d", task("command", { isSubagent: false, taskType: "local_bash" })],
       ]),
     });
     return backgroundTasks.mock.calls.flat();
   }
 
-  it("backgrounds the main conversation's foreground work for a steer that asks", async () => {
+  it("backgrounds the main conversation's foreground subagents for a steer that asks", async () => {
     await expect(
-      steeredPriority({ background: true }, [], { liveBackgroundTasks: new Map() }),
+      steeredPriority({ backgroundSubagents: true }, [], { liveBackgroundTasks: new Map() }),
     ).resolves.toBe("next");
-    await expect(backgroundedBySteer({ background: true })).resolves.toEqual(["foreground"]);
+    await expect(backgroundedBySteer({ backgroundSubagents: true })).resolves.toEqual([
+      "foreground",
+    ]);
   });
 
   it("backgrounds nothing for a plain or interrupting steer, or with an open request", async () => {
     await expect(backgroundedBySteer({})).resolves.toEqual([]);
-    await expect(backgroundedBySteer({ interrupt: true, background: true })).resolves.toEqual([]);
-    await expect(backgroundedBySteer({ background: true }, ["open"])).resolves.toEqual([]);
+    await expect(
+      backgroundedBySteer({ interrupt: true, backgroundSubagents: true }),
+    ).resolves.toEqual([]);
+    await expect(backgroundedBySteer({ backgroundSubagents: true }, ["open"])).resolves.toEqual([]);
   });
 
-  it("logs a tool call that had no foreground task to background", async () => {
+  it("logs a tool call that had no foreground subagent to background", async () => {
     const log = vi.fn();
     await steeredPriority(
-      { background: true },
+      { backgroundSubagents: true },
       [],
       {
         query: { backgroundTasks: async () => false },
         liveBackgroundTasks: new Map([
-          ["a", { parentToolUseId: "gone", isSubagent: false, backgrounded: false }],
+          ["a", { parentToolUseId: "gone", taskType: "local_agent", backgrounded: false }],
         ]),
       },
       log,
     );
     await vi.waitFor(() =>
-      expect(log).toHaveBeenCalledWith("No foreground task to background for gone"),
+      expect(log).toHaveBeenCalledWith("No foreground subagent to background for gone"),
     );
   });
 

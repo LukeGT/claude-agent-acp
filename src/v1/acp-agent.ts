@@ -884,8 +884,9 @@ type Turn = {
   /** Every steer this turn has taken, echoed or not: a stamped result naming one
    *  answers the steer even after its echo drained `steeredEchoes`. */
   steeredUuids?: Set<string>;
-  /** The steers that asked for `_meta.steering.background`. While one is still
-   *  in `steeredEchoes`, foreground work that starts is backgrounded too. */
+  /** The steers that asked for `_meta.steering.backgroundSubagents`. While one
+   *  is still in `steeredEchoes`, a foreground subagent that starts is
+   *  backgrounded too. */
   backgroundingSteers?: Set<string>;
   /** Set when a steered echo drains and cleared when a result records
    *  `steeredSettle`. `steeredSettle` can already hold the interrupted cycle's
@@ -1541,8 +1542,8 @@ function isHeldOpen(turn: Turn | null | undefined): turn is Turn & { deferredSet
 
 /** Whether a steer moved this turn's settlement off the next result and onto the
  *  SDK's `idle` (see Turn.steeredEchoes). Shared by the consumer's settle lanes. */
-/** Whether a steer that wants foreground work backgrounded is still waiting to
- *  be taken in. */
+/** Whether a steer that wants foreground subagents backgrounded is still waiting
+ *  to be taken in. */
 function awaitsBackgrounding(turn: Turn | null | undefined): boolean {
   return (
     isSteering(turn) &&
@@ -2073,7 +2074,7 @@ export class ClaudeAcpAgent {
         steering: {
           supported: true,
           interrupt: true,
-          background: true,
+          backgroundSubagents: true,
         },
       },
     };
@@ -3665,13 +3666,19 @@ export class ClaudeAcpAgent {
     }
     (session.sentUserUuids ??= new Set()).add(steeredUuid);
     session.input.push(userMessage);
-    if (params._meta?.steering?.background && userMessage.priority === "next") {
+    if (params._meta?.steering?.backgroundSubagents && userMessage.priority === "next") {
       (turnInFlight.backgroundingSteers ??= new Set()).add(steeredUuid);
       // What runs already; what starts later is caught at its `task_started`.
-      // By tool call, so that the commands of subagents stay as they are.
+      // By tool call, so that commands, and what runs inside subagents, stay as
+      // they are.
       for (const task of session.liveBackgroundTasks.values()) {
-        if (task.backgrounded === false && !task.parentTaskId && task.parentToolUseId) {
-          this.backgroundToolCall(session, task.parentToolUseId);
+        if (
+          task.taskType === "local_agent" &&
+          task.backgrounded === false &&
+          !task.parentTaskId &&
+          task.parentToolUseId
+        ) {
+          this.backgroundSubagent(session, task.parentToolUseId);
         }
       }
     }
@@ -3680,17 +3687,17 @@ export class ClaudeAcpAgent {
     return { outcome: "injected" };
   }
 
-  /** Moves the foreground command or subagent of a tool call to the background. */
-  private backgroundToolCall(session: Session, toolUseId: string): void {
+  /** Moves the foreground subagent of a tool call to the background. */
+  private backgroundSubagent(session: Session, toolUseId: string): void {
     // Without awaiting: the steer is delivered either way, only later.
     session.query
       .backgroundTasks(toolUseId)
       .then((backgrounded) => {
         // The message then waits for the call to end.
-        if (!backgrounded) this.logger.log(`No foreground task to background for ${toolUseId}`);
+        if (!backgrounded) this.logger.log(`No foreground subagent to background for ${toolUseId}`);
       })
       .catch((error: unknown) => {
-        this.logger.error(`Failed to background tool call ${toolUseId}: ${error}`);
+        this.logger.error(`Failed to background the subagent of tool call ${toolUseId}: ${error}`);
       });
   }
 
@@ -6045,12 +6052,13 @@ export class ClaudeAcpAgent {
                 // A foreground command's terminal shows its output as it runs.
                 session.background.followForeground(message, liveOutput);
                 if (
+                  message.task_type === "local_agent" &&
                   message.is_backgrounded === false &&
                   !message.parent_task_id &&
                   message.tool_use_id &&
                   awaitsBackgrounding(session.activeTurn)
                 ) {
-                  this.backgroundToolCall(session, message.tool_use_id);
+                  this.backgroundSubagent(session, message.tool_use_id);
                 }
                 break;
               case "task_notification":

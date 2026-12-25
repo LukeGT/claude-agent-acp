@@ -47,7 +47,7 @@
  * - The `initialize` response also advertises `_meta.sessionRead` for
  *   `_session/read`.
  * - The `initialize` response also advertises `_meta.steering.interrupt` and
- *   `_meta.steering.background`: a client may ask `_session/steering` to
+ *   `_meta.steering.backgroundSubagents`: a client may ask `_session/steering` to
  *   deliver a message at once, or to background what would delay it.
  * - The `initialize` response also advertises
  *   `agentCapabilities.mcpCapabilities.acp`, which origin/main did not: the
@@ -338,7 +338,7 @@ function withoutSteeringInterrupt(record: Recorded): Recorded {
     ...record,
     payload: {
       ...payload,
-      _meta: { ...meta, steering: without(without(steering, "interrupt"), "background") },
+      _meta: { ...meta, steering: without(without(steering, "interrupt"), "backgroundSubagents") },
     },
   };
 }

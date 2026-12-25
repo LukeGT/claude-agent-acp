@@ -334,7 +334,7 @@ describe("sessionIndex negotiation", () => {
     });
     expect(nonAir._meta).toEqual({
       sessionRead: { supported: true },
-      steering: { supported: true, interrupt: true, background: true },
+      steering: { supported: true, interrupt: true, backgroundSubagents: true },
     });
   });
 
