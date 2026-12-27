@@ -525,6 +525,11 @@ import {
 } from "../message-filters.js";
 import type { NewSessionMeta, SDKMessageFilter } from "../new-session-meta.js";
 import { computeSessionFingerprint } from "./session-fingerprint.js";
+import {
+  cancelledWakeupsUpdate,
+  cancelsScheduledWakeups,
+  interruptWithOptions,
+} from "../session-cancel.js";
 import { promptToClaude, SUPPORTED_PROMPT_CONTENT_TYPES } from "../prompt-to-claude.js";
 import { isAbortedResult } from "../result-end.js";
 import {
@@ -1304,7 +1309,8 @@ export type Session = {
    *  a future terminal path can't prune one and not the other:
    *
    *  `parentToolUseId` — the tool_use id of the Agent/Task call that spawned
-   *  the task. For subagent tasks the SDK keys its registry by agent id, so
+   *  the task (of a resumed subagent, the SendMessage call until its first
+   *  message comes). For subagent tasks the SDK keys its registry by agent id, so
    *  `task_started.task_id` IS the `agentID` that `canUseTool` later
    *  receives. Lets the permission flow attribute a subagent's
    *  eagerly-emitted `tool_call` (and the permission request itself) to its
@@ -2549,7 +2555,9 @@ export class ClaudeAcpAgent {
    */
   async authenticate(_params: AuthenticateRequest): Promise<void> {
     if (isGatewayAuthMethod(_params.methodId)) {
-      this.gatewayAuthRequest = validatedGatewayAuthRequest(_params);
+      const request = validatedGatewayAuthRequest(_params);
+      if (!request) return;
+      this.gatewayAuthRequest = request;
       // The gateway holds the credentials from here on, so it replaces
       // whatever the CLI store reported. Bumping the epoch discards any probe
       // that started before this login: its answer is now stale.
@@ -4511,9 +4519,9 @@ export class ClaudeAcpAgent {
 
     /** Reports the model calls of a subagent whose run ended, before that end:
      *  on the root session for a subagent without a child session. */
-    const reportSubagentCalls = async (taskId: string) => {
+    const reportSubagentCalls = async (taskId: string, status: string) => {
       if (!tokenUsage || !session.liveBackgroundTasks.get(taskId)?.isSubagent) return;
-      const updates = await tokenUsage.subagentCalls(taskId);
+      const updates = await tokenUsage.subagentCalls(taskId, status);
       const sessionId = this.announcedChildSession(session, taskId) ?? params.sessionId;
       for (const update of updates) await sendUpdate({ sessionId, update });
     };
@@ -6017,7 +6025,7 @@ export class ClaudeAcpAgent {
                 // resumed it, and the end of an earlier delegation ends
                 // nothing: the child and its live task belong to the new run.
                 if (subagents.isStaleEnd(message.task_id, message.tool_use_id)) break;
-                await reportSubagentCalls(message.task_id);
+                await reportSubagentCalls(message.task_id, message.status);
                 // The task settled — no further tool calls can originate
                 // from it, so its registry entry can be dropped.
                 await subagents.finishTask(
@@ -6052,7 +6060,9 @@ export class ClaudeAcpAgent {
                   message.output_file,
                 );
                 if (message.status === "stopped") {
-                  await closeStoppedSubagentToolCalls(message.tool_use_id);
+                  await closeStoppedSubagentToolCalls(
+                    session.liveBackgroundTasks.get(message.task_id)?.parentToolUseId,
+                  );
                 }
                 settleLiveTask(message.task_id);
                 break;
@@ -6080,7 +6090,7 @@ export class ClaudeAcpAgent {
                   message.patch.status === "failed" ||
                   message.patch.status === "killed"
                 ) {
-                  await reportSubagentCalls(message.task_id);
+                  await reportSubagentCalls(message.task_id, message.patch.status);
                   await subagents.finishTask(
                     message.task_id,
                     message.patch.status,
@@ -6296,9 +6306,12 @@ export class ClaudeAcpAgent {
                 break;
               }
               default: {
-                const title = titleChangedTo(message);
+                // `never` checks that every subtype in the SDK's types has a case
+                // above. Claude Code also sends internal subtypes that the types
+                // leave out, such as `task_summary`. Only the title change is used.
+                const internal: never = message;
+                const title = titleChangedTo(internal);
                 if (title !== undefined) await session.titles.onCliTitleChanged(title);
-                else unreachable(message, this.logger);
                 break;
               }
             }
@@ -7137,6 +7150,12 @@ export class ClaudeAcpAgent {
           }
           case "user":
           case "assistant": {
+            // The `task_started` of a subagent that SendMessage resumed names that
+            // call, but its messages name the Agent call that first launched it.
+            if ("agent_id" in message && message.agent_id && message.parent_tool_use_id) {
+              const task = session.liveBackgroundTasks.get(message.agent_id);
+              if (task) task.parentToolUseId = message.parent_tool_use_id;
+            }
             if (message.type === "assistant") {
               await closeRetractedToolCalls(message);
               retractedToolCallsOf(session).sent(message);
@@ -8302,7 +8321,9 @@ export class ClaudeAcpAgent {
     // the record above was taken.
     for (const uuid of abandoned) (session.cancelledPrompts ??= new Set()).add(uuid);
     this.dropQueuedMessages(params.sessionId, session.query, abandoned);
-    const interrupt = session.query.interrupt();
+    const interrupt = cancelsScheduledWakeups(params._meta)
+      ? interruptWithOptions(session.query, { cancelLoopWakeups: true })
+      : session.query.interrupt();
     if (!options.awaitInterrupt) {
       // The caller closes the query next, which rejects the pending reply.
       // The receipt only adjusts orphan accounting of a live session.
@@ -8359,6 +8380,10 @@ export class ClaudeAcpAgent {
           );
         }
       }
+    }
+    const wakeups = cancelledWakeupsUpdate(receipt);
+    if (wakeups) {
+      await this.client.sessionUpdate({ sessionId: params.sessionId, update: wakeups });
     }
   }
 
@@ -9843,8 +9868,9 @@ export class ClaudeAcpAgent {
       const session = this.sessions[sessionId];
       if (!session || !input.agent_id) return { continue: true };
       // A hook's `cwd` is the child's working directory, e.g. its worktree.
-      // Reported before the hook returns, so before the work that follows it.
-      await session.nativeSubagentRuntime
+      // Neither report is awaited: a client that stopped reading must not hold
+      // the hook (see `createPostToolUseHook`).
+      session.nativeSubagentRuntime
         ?.reportCwd(input.agent_id, input.cwd)
         .catch((error) =>
           this.logger.error(`Session ${sessionId}: failed to report subagent cwd: ${error}`),
@@ -9854,7 +9880,7 @@ export class ClaudeAcpAgent {
         models: this.subagentModels(sessionId),
         agents: session.agents,
       });
-      await session.nativeSubagentRuntime
+      session.nativeSubagentRuntime
         ?.reportConfiguration(input.agent_id, options)
         .catch((error) =>
           this.logger.error(
@@ -11052,7 +11078,11 @@ export class ClaudeAcpAgent {
     const taskState: TaskState = creationOpts.replayState?.taskState ?? new Map();
     const taskHook = createTaskHook({
       taskState,
-      onChange: () => this.publishTaskPlan(sessionId, taskState),
+      onChange: () => {
+        this.publishTaskPlan(sessionId, taskState).catch((error) =>
+          this.logger.error(`Session ${sessionId}: failed to send the task plan:`, error),
+        );
+      },
       childSession: (agentID) => {
         const session = this.sessions[sessionId];
         return session ? this.announcedChildSession(session, agentID) : undefined;
@@ -11261,9 +11291,14 @@ export class ClaudeAcpAgent {
               createPostToolUseHook({
                 // Claude Code reports the mode in a `status` frame too: the
                 // first of the two is recorded.
-                onEnterPlanMode: async () => {
+                onEnterPlanMode: () => {
                   const entered = this.sessions[sessionId];
-                  if (entered) await this.sessionModes.modeReported(sessionId, entered, "plan");
+                  if (!entered) return;
+                  this.sessionModes
+                    .modeReported(sessionId, entered, "plan")
+                    .catch((error) =>
+                      this.logger.error(`Session ${sessionId}: failed to report plan mode:`, error),
+                    );
                 },
               }),
             ],

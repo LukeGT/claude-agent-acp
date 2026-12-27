@@ -267,6 +267,52 @@ function injectGeneratorSession(
   return input;
 }
 
+describe("session/cancel and scheduled wakeups", () => {
+  const optIn = { cancel: { scheduledWakeups: true } };
+
+  it.each([
+    { name: "leaves them without the option", meta: undefined, args: [], count: 0, sent: [] },
+    {
+      name: "cancels and counts them",
+      meta: optIn,
+      args: [{ cancelLoopWakeups: true }],
+      count: 2,
+      sent: [2],
+    },
+    {
+      name: "reports nothing when none was pending",
+      meta: optIn,
+      args: [{ cancelLoopWakeups: true }],
+      count: 0,
+      sent: [],
+    },
+  ])("$name", async ({ meta, args, count, sent }) => {
+    const updates: SessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (notification: SessionNotification) => {
+          updates.push(notification);
+        },
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    const interrupt = vi.fn(async () => ({ still_queued: [], cancelled_loop_wakeups: count }));
+    agent.sessions["test-session"] = mockSessionState({
+      query: Object.assign(wrapQuery((async function* () {})()), { interrupt }),
+    });
+
+    await agent.cancel({ sessionId: "test-session", _meta: meta });
+
+    expect(interrupt.mock.calls).toEqual([args]);
+    expect(updates.map(({ update }) => update)).toEqual(
+      sent.map((cancelledScheduledWakeups) => ({
+        sessionUpdate: "session_info_update",
+        _meta: { cancel: { cancelledScheduledWakeups } },
+      })),
+    );
+  });
+});
+
 describe("task plan lifecycle", () => {
   function setup(
     taskState: Map<string, any>,
@@ -12409,12 +12455,13 @@ describe("stop reason propagation", () => {
     expect(response.usage?.outputTokens).toBe(promptResult.usage.output_tokens);
   });
 
-  it("ignores command_lifecycle frames without logging an unexpected-case error", async () => {
+  it("ignores frames the SDK's types leave out without logging an unexpected-case error", async () => {
     // CLIs 2.1.206+ report the fate of every uuid-stamped queued command as
     // `command_lifecycle` frames (queued/started/completed/...) on the SDK
     // stream, 2-3 per prompt. They are absent from the SDKMessage union, so
     // without the pre-switch guard they fall through to `unreachable`'s
-    // error log on every prompt.
+    // error log on every prompt. `task_summary` is one of the internal
+    // `system` subtypes, which are absent from the union too.
     const errors: string[] = [];
     const mockClient = { sessionUpdate: async () => {} } as unknown as AcpClient;
     const agent = new ClaudeAcpAgent(mockClient, {
@@ -12429,6 +12476,13 @@ describe("stop reason propagation", () => {
         yield lifecycleFrame(userMessage.uuid, "queued");
         yield lifecycleFrame(userMessage.uuid, "started");
         yield userEcho(userMessage);
+        yield {
+          type: "system",
+          subtype: "task_summary",
+          detail: "Reading the config",
+          uuid: randomUUID(),
+          session_id: "test-session",
+        };
         yield createResultMessage({ subtype: "success", stop_reason: "end_turn", is_error: false });
         yield lifecycleFrame(userMessage.uuid, "completed");
         yield { type: "system", subtype: "session_state_changed", state: "idle" };
@@ -17525,9 +17579,9 @@ describe("usage_update computation", () => {
   ])(
     "sends token_usage instead of the response's usage, a subagent's on %s",
     async (_name, capabilities, subagentTraffic) => {
-      vi.spyOn(TokenUsageReports.prototype, "subagentCalls").mockResolvedValueOnce([
-        transcriptCallUsage(10),
-      ]);
+      const subagentCalls = vi
+        .spyOn(TokenUsageReports.prototype, "subagentCalls")
+        .mockResolvedValueOnce([transcriptCallUsage(10)]);
       const { agent, updates } = createMockAgentWithCapture();
       await initializeClient(agent, { session: { tokenUsage: {} }, ...capabilities });
       const launch = { type: "tool_use", id: "toolu_agent", name: "Agent", input: {} };
@@ -17549,6 +17603,7 @@ describe("usage_update computation", () => {
       });
 
       expect(response.usage).toBeUndefined();
+      expect(subagentCalls).toHaveBeenCalledExactlyOnceWith("agent-42", "completed");
       const traffic = updates.flatMap(({ sessionId, update }) =>
         update.sessionUpdate === "token_usage"
           ? [`${sessionId}: ${update.usage.outputTokens}`]
@@ -19499,6 +19554,8 @@ describe("assembled assistant text fallback", () => {
 
   describe("a thinking block", () => {
     const thinking = "I'll run the tests.\n\n";
+    // Narration goes out without the blank line that ends a thinking block.
+    const narration = "I'll run the tests.";
 
     function streamEvent(event: object) {
       return {
@@ -19513,10 +19570,10 @@ describe("assembled assistant text fallback", () => {
     // The frames of Claude Code 2.1.347 for one block: its consolidated
     // message follows its signature and precedes its content_block_stop.
     it.each([
-      ["narration", "in one burst", [thinking], []],
+      ["narration", "in one burst", [narration], []],
       ["thinking", "in one burst", [], [thinking]],
       ["thinking", "slowly", [], ["I'll run ", "the tests.\n\n"]],
-      ["narration", "slowly", [thinking], ["I'll run ", "the tests.\n\n"]],
+      ["narration", "slowly", [narration], ["I'll run ", "the tests.\n\n"]],
     ] as const)("of the %s kind streams %s", async (kind, pace, messages, thoughts) => {
       const { agent, updates } = createMockAgentWithCapture();
       const signature = thinkingSignature(kind);
@@ -19575,7 +19632,7 @@ describe("assembled assistant text fallback", () => {
         agent as unknown as { replaySessionHistory(sessionId: string): Promise<void> }
       ).replaySessionHistory("s1");
 
-      expect(messageChunkTexts(updates)).toEqual([thinking]);
+      expect(messageChunkTexts(updates)).toEqual([narration]);
       expect(thoughtChunkTexts(updates)).toEqual([]);
     });
   });
