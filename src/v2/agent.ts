@@ -138,6 +138,7 @@ import { ReplayHolds } from "./replay-hold.js";
 import { reportHooks } from "./reports.js";
 import { savedSessionStatus } from "../session-status.js";
 import { SessionRestarts, type SetupParams } from "./restarts.js";
+import { cancelsScheduledWakeups } from "../session-cancel.js";
 import { renderSessionRead } from "./session-read.js";
 import { V2Session, type SessionConnection } from "./session.js";
 import {
@@ -258,7 +259,9 @@ export function v2AgentApp(
       // `session/cancel` of a session that is not active is ignored. A
       // subagent's session advertises `cancel`: it stops the subagent's run.
       .onNotification(v2.methods.agent.session.cancel, ({ params }) =>
-        agent.cancel(params.sessionId),
+        agent.cancel(params.sessionId, {
+          scheduledWakeups: cancelsScheduledWakeups(params._meta),
+        }),
       )
   );
 }
@@ -1123,11 +1126,11 @@ class V2Agent implements AgentHandle, SessionConnection {
       : RequestError.sessionNotFound(sessionId);
   }
 
-  async cancel(sessionId: string): Promise<void> {
+  async cancel(sessionId: string, options?: { scheduledWakeups: boolean }): Promise<void> {
     if (this.attaching.has(sessionId)) return;
     this.restarts.cancelled(sessionId);
     const session = this.sessions.get(sessionId);
-    if (session) return session.cancel();
+    if (session) return session.cancel(options);
     await this.ownerOfChild(sessionId)?.tasks.cancelChild(sessionId);
   }
 

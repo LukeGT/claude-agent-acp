@@ -267,6 +267,52 @@ function injectGeneratorSession(
   return input;
 }
 
+describe("session/cancel and scheduled wakeups", () => {
+  const optIn = { cancel: { scheduledWakeups: true } };
+
+  it.each([
+    { name: "leaves them without the option", meta: undefined, args: [], count: 0, sent: [] },
+    {
+      name: "cancels and counts them",
+      meta: optIn,
+      args: [{ cancelLoopWakeups: true }],
+      count: 2,
+      sent: [2],
+    },
+    {
+      name: "reports nothing when none was pending",
+      meta: optIn,
+      args: [{ cancelLoopWakeups: true }],
+      count: 0,
+      sent: [],
+    },
+  ])("$name", async ({ meta, args, count, sent }) => {
+    const updates: SessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (notification: SessionNotification) => {
+          updates.push(notification);
+        },
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    const interrupt = vi.fn(async () => ({ still_queued: [], cancelled_loop_wakeups: count }));
+    agent.sessions["test-session"] = mockSessionState({
+      query: Object.assign(wrapQuery((async function* () {})()), { interrupt }),
+    });
+
+    await agent.cancel({ sessionId: "test-session", _meta: meta });
+
+    expect(interrupt.mock.calls).toEqual([args]);
+    expect(updates.map(({ update }) => update)).toEqual(
+      sent.map((cancelledScheduledWakeups) => ({
+        sessionUpdate: "session_info_update",
+        _meta: { cancel: { cancelledScheduledWakeups } },
+      })),
+    );
+  });
+});
+
 describe("task plan lifecycle", () => {
   function setup(
     taskState: Map<string, any>,

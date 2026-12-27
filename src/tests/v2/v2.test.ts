@@ -1886,6 +1886,30 @@ describe("ACP v2 core", () => {
     expect(client.sessionUpdates.at(-1)).toMatchObject({ state: "idle", stopReason: "cancelled" });
   });
 
+  it("cancels the scheduled wakeups when the cancel asks, and reports how many", async () => {
+    const client = v2Client();
+    await client.connect(async (agent) => {
+      const { response, claude } = await openSession(agent);
+      claude.interrupt.mockResolvedValueOnce({ cancelled_loop_wakeups: 1 });
+
+      await agent.notify(v2.methods.agent.session.cancel, {
+        sessionId: response.sessionId,
+        _meta: { cancel: { scheduledWakeups: true } },
+      });
+
+      await vi.waitFor(() =>
+        expect(client.sessionUpdates).toContainEqual({
+          sessionUpdate: "session_info_update",
+          _meta: { cancel: { cancelledScheduledWakeups: 1 } },
+        }),
+      );
+      expect(claude.interrupt).toHaveBeenCalledExactlyOnceWith({
+        cancelQueued: true,
+        cancelLoopWakeups: true,
+      });
+    });
+  });
+
   it("reports requires_action while a permission request is open, and running once answered", async () => {
     const client = v2Client({
       answerPermission: (request) => ({

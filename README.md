@@ -27,6 +27,7 @@ This tool implements an ACP agent by using the official [Claude Agent SDK](https
 - Concrete model and effort defaults through the opt-in [recommended config value extension](docs/air-extensions.md#recommended-config-values)
 - Tool permission presentation, editable choices, and durable effects through the [permission extension](docs/air-extensions.md#permission-presentation)
 - One fact per field in every tool call report, as the [ACP tool call contract](docs/air-extensions.md#tool-call-contract) defines
+- A `session/cancel` with `_meta.cancel.scheduledWakeups: true` also cancels the pending `ScheduleWakeup` timers, which otherwise fire after it. Cron jobs stay. When it cancelled any, a `session_info_update` with `_meta.cancel.cancelledScheduledWakeups: <count>` follows. To keep cron jobs from being created, send `_meta.claudeCode.options.disallowedTools: ["CronCreate", "CronDelete", "CronList"]` on `session/new`, `session/load` and `session/resume`
 - All AIR extensions, capabilities, and `_meta` keys: [AIR extensions](docs/air-extensions.md)
 
 Learn more about the [Agent Client Protocol](https://agentclientprotocol.com/).

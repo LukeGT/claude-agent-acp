@@ -525,6 +525,11 @@ import {
 } from "../message-filters.js";
 import type { NewSessionMeta, SDKMessageFilter } from "../new-session-meta.js";
 import { computeSessionFingerprint } from "./session-fingerprint.js";
+import {
+  cancelledWakeupsUpdate,
+  cancelsScheduledWakeups,
+  interruptWithOptions,
+} from "../session-cancel.js";
 import { promptToClaude, SUPPORTED_PROMPT_CONTENT_TYPES } from "../prompt-to-claude.js";
 import { isAbortedResult } from "../result-end.js";
 import {
@@ -8380,7 +8385,9 @@ export class ClaudeAcpAgent {
     // the record above was taken.
     for (const uuid of abandoned) (session.cancelledPrompts ??= new Set()).add(uuid);
     this.dropQueuedMessages(params.sessionId, session.query, abandoned);
-    const interrupt = session.query.interrupt();
+    const interrupt = cancelsScheduledWakeups(params._meta)
+      ? interruptWithOptions(session.query, { cancelLoopWakeups: true })
+      : session.query.interrupt();
     if (!options.awaitInterrupt) {
       // The caller closes the query next, which rejects the pending reply.
       // The receipt only adjusts orphan accounting of a live session.
@@ -8437,6 +8444,10 @@ export class ClaudeAcpAgent {
           );
         }
       }
+    }
+    const wakeups = cancelledWakeupsUpdate(receipt);
+    if (wakeups) {
+      await this.client.sessionUpdate({ sessionId: params.sessionId, update: wakeups });
     }
   }
 
