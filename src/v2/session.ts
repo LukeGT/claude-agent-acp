@@ -35,6 +35,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { steeringPriority } from "../steering-priority.js";
+import { cancelledWakeupsUpdate, interruptWithOptions } from "../session-cancel.js";
 import {
   RequestError,
   type CompleteElicitationNotification,
@@ -828,23 +829,27 @@ export class V2Session implements RequestTarget {
    * The interrupt goes out also while the session is idle:
    * Claude Code may run a cycle that this session has not read yet.
    */
-  async cancel({ awaitInterrupt = true } = {}): Promise<void> {
+  async cancel({ awaitInterrupt = true, scheduledWakeups = false } = {}): Promise<void> {
     if (this.closed || !this.query) return;
     this.reports.disarmIdleCompaction("cancel");
     this.stopForeground();
-    // `cancelQueued` is untyped in the SDK (`Query.interrupt` takes it since
-    // the CLI's `interrupt_cancel_queued_v1`): Claude Code then cancels the
-    // prompts that it has not started.
-    const interrupt = this.query.interrupt as (options: {
-      cancelQueued: boolean;
-    }) => Promise<unknown>;
-    const send = () => interrupt.call(this.query, { cancelQueued: true });
+    // With `cancelQueued` (the CLI's `interrupt_cancel_queued_v1`), Claude Code
+    // cancels the prompts that it has not started.
+    const query = this.query;
+    const send = () =>
+      interruptWithOptions(query, {
+        cancelQueued: true,
+        ...(scheduledWakeups && { cancelLoopWakeups: true }),
+      });
     // The SDK writes an interrupt at once and a pushed prompt a little later,
     // and an interrupt that overtakes a prompt does not stop it. With no prompt
     // pending, the interrupt goes out synchronously: `close` ends the query next.
     const sent = this.pending.size > 0 ? this.input.drained().then(send) : send();
     const done = sent.then(
-      () => undefined,
+      (receipt) => {
+        const wakeups = cancelledWakeupsUpdate(receipt);
+        if (wakeups) this.send(wakeups);
+      },
       (error: unknown) => {
         // A close ends the query without waiting for the interrupt's answer.
         if (this.closed) return;
